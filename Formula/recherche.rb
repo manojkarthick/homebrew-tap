@@ -1,20 +1,20 @@
 class Recherche < Formula
   desc "Search your past Claude Code and Codex sessions"
   homepage "https://github.com/manojkarthick/recherche"
-  version "0.6.0"
+  version "0.6.1"
   license "MIT"
 
   if OS.linux? && Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-    url "https://github.com/manojkarthick/recherche/releases/download/v0.6.0/recherche-0.6.0-aarch64-unknown-linux-gnu.zip"
-    sha256 "5cd821a1818b9e2eaeb7084165e7893a7c9fc579483c197fd5ee61fc3ce24e49"
+    url "https://github.com/manojkarthick/recherche/releases/download/v0.6.1/recherche-0.6.1-aarch64-unknown-linux-gnu.zip"
+    sha256 "844030674086cda55e49860a83b7c732f5d6bea95da1788e81ff768d90a7e680"
   end
   if OS.linux? && Hardware::CPU.intel?
-    url "https://github.com/manojkarthick/recherche/releases/download/v0.6.0/recherche-0.6.0-x86_64-unknown-linux-gnu.zip"
-    sha256 "c800ca0618d744cc59b0fe58c5cfcb88429c69de951d60696bac8f15fe2e7303"
+    url "https://github.com/manojkarthick/recherche/releases/download/v0.6.1/recherche-0.6.1-x86_64-unknown-linux-gnu.zip"
+    sha256 "6b24341ff1d86188c2ca1fabcde5546f3b0b7c8b440e2b353a56dab4cd0bc6bd"
   end
   if OS.mac? && Hardware::CPU.arm?
-    url "https://github.com/manojkarthick/recherche/releases/download/v0.6.0/recherche-0.6.0-aarch64-apple-darwin.zip"
-    sha256 "276d0eac87cf5e74976500882018cf1709bd6a6772681cb2d34614fbea9553d8"
+    url "https://github.com/manojkarthick/recherche/releases/download/v0.6.1/recherche-0.6.1-aarch64-apple-darwin.zip"
+    sha256 "1c1f3f52af84bd5ea5277d1032273cff3c1d63326968a34ab0b1daa984fcab83"
   end
 
   on_macos do
