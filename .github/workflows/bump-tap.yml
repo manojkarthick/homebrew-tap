@@ -1,0 +1,146 @@
+name: Bump Homebrew tap
+
+on:
+  workflow_call:
+    inputs:
+      tap-repo:
+        description: Target tap repository (owner/repo)
+        required: false
+        type: string
+        default: manojkarthick/homebrew-tap
+      version:
+        description: Release version without leading v (e.g. 1.2.3)
+        required: true
+        type: string
+      updates:
+        description: >-
+          JSON array of in-place updates:
+          [{"path": "Casks/foo.rb", "version": "1.2.3", "sha256": "...", "url": "..."}]
+        required: false
+        type: string
+        default: ""
+      artifact-name:
+        description: Name of a caller artifact containing pre-rendered .rb files
+        required: false
+        type: string
+        default: ""
+      dest-dir:
+        description: Destination directory in the tap when using artifact-name (e.g. Casks or Formula)
+        required: false
+        type: string
+        default: ""
+      commit-message:
+        description: Commit message for the tap update
+        required: true
+        type: string
+    secrets:
+      tap-token:
+        description: PAT with Contents read/write on tap-repo
+        required: true
+
+concurrency:
+  group: bump-tap-${{ inputs.tap-repo }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Validate inputs
+        env:
+          UPDATES: ${{ inputs.updates }}
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+          DEST_DIR: ${{ inputs.dest-dir }}
+          TAP_TOKEN: ${{ secrets.tap-token }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::error::tap-token secret is required."
+            exit 1
+          fi
+          if [ -z "$UPDATES" ] && [ -z "$ARTIFACT_NAME" ]; then
+            echo "::error::Provide either updates or artifact-name."
+            exit 1
+          fi
+          if [ -n "$ARTIFACT_NAME" ] && [ -z "$DEST_DIR" ]; then
+            echo "::error::dest-dir is required when artifact-name is set."
+            exit 1
+          fi
+
+      - name: Check out tap repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.tap-repo }}
+          token: ${{ secrets.tap-token }}
+          path: tap
+
+      - name: Download pre-rendered files
+        if: inputs.artifact-name != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: rendered
+
+      - name: Copy pre-rendered files into tap
+        if: inputs.artifact-name != ''
+        env:
+          DEST_DIR: ${{ inputs.dest-dir }}
+        run: |
+          mkdir -p "tap/$DEST_DIR"
+          cp rendered/*.rb "tap/$DEST_DIR/"
+
+      - name: Apply in-place updates
+        if: inputs.updates != ''
+        env:
+          UPDATES: ${{ inputs.updates }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          updates = json.loads(os.environ["UPDATES"])
+          if not isinstance(updates, list) or not updates:
+              raise SystemExit("updates must be a non-empty JSON array")
+
+          for entry in updates:
+              rel = entry["path"]
+              target = Path("tap") / rel
+              text = target.read_text()
+
+              for field in ("version", "sha256", "url"):
+                  if field not in entry or entry[field] is None:
+                      continue
+                  value = entry[field]
+                  pattern = rf'^(\s*{field}\s+)"[^"]*"'
+                  new_text, count = re.subn(pattern, rf'\1"{value}"', text, count=1, flags=re.M)
+                  if count != 1:
+                      raise SystemExit(f"Expected 1 {field} line in {rel}, found {count}")
+                  text = new_text
+
+              target.write_text(text)
+          PY
+
+      - name: Validate Ruby syntax
+        working-directory: tap
+        run: |
+          for file in $(git status --porcelain | awk '{print $NF}' | grep '\.rb$' || true); do
+            ruby -c "$file"
+          done
+
+      - name: Commit and push
+        working-directory: tap
+        env:
+          COMMIT_MESSAGE: ${{ inputs.commit-message }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Tap already up to date."
+            exit 0
+          fi
+          git commit -m "$COMMIT_MESSAGE"
+          git push

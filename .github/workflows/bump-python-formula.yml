@@ -1,0 +1,138 @@
+name: Bump Python Homebrew formula
+
+on:
+  workflow_call:
+    inputs:
+      tap-repo:
+        description: Target tap repository (owner/repo)
+        required: false
+        type: string
+        default: manojkarthick/homebrew-tap
+      formula:
+        description: Formula filename without .rb (e.g. czk)
+        required: true
+        type: string
+      package-name:
+        description: PyPI distribution name (e.g. czk-tool)
+        required: true
+        type: string
+      version:
+        description: Release version without leading v (e.g. 2.0.0)
+        required: true
+        type: string
+      python-version:
+        description: Python version for poet venv
+        required: false
+        type: string
+        default: "3.14"
+      template-path:
+        description: Path to formula template in the caller repository
+        required: true
+        type: string
+      caller-ref:
+        description: Git ref in caller repository to read template-path from (defaults to v<version>)
+        required: false
+        type: string
+        default: ""
+    secrets:
+      tap-token:
+        description: PAT with Contents read/write on tap-repo
+        required: true
+
+concurrency:
+  group: bump-tap-${{ inputs.tap-repo }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      FORMULA: ${{ inputs.formula }}
+      PACKAGE_NAME: ${{ inputs.package-name }}
+      VERSION: ${{ inputs.version }}
+      PYTHON_VERSION: ${{ inputs.python-version }}
+      TEMPLATE_PATH: ${{ inputs.template-path }}
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.caller-ref || format('v{0}', inputs.version) }}
+          path: caller
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python
+        run: uv python install "$PYTHON_VERSION"
+
+      - name: Fetch PyPI metadata
+        id: pypi
+        run: |
+          PYPI_JSON=""
+          for i in $(seq 1 20); do
+            PYPI_JSON=$(curl -fsS "https://pypi.org/pypi/${PACKAGE_NAME}/${VERSION}/json") && break
+            echo "Attempt $i: PyPI metadata for ${PACKAGE_NAME} ${VERSION} not yet available, retrying in 15s..."
+            sleep 15
+          done
+          if [ -z "$PYPI_JSON" ]; then
+            echo "::error::Timed out waiting for PyPI metadata for ${PACKAGE_NAME} ${VERSION}"
+            exit 1
+          fi
+          SDIST_URL=$(printf '%s' "$PYPI_JSON" | jq -r '.urls[] | select(.packagetype == "sdist") | .url')
+          SDIST_SHA256=$(printf '%s' "$PYPI_JSON" | jq -r '.urls[] | select(.packagetype == "sdist") | .digests.sha256')
+          WHEEL_URL=$(printf '%s' "$PYPI_JSON" | jq -r '.urls[] | select(.packagetype == "bdist_wheel") | .url' | head -n 1)
+          {
+            echo "sdist_url=$SDIST_URL"
+            echo "sdist_sha256=$SDIST_SHA256"
+            echo "wheel_url=$WHEEL_URL"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Render formula with homebrew-pypi-poet
+        env:
+          SDIST_URL: ${{ steps.pypi.outputs.sdist_url }}
+          SDIST_SHA256: ${{ steps.pypi.outputs.sdist_sha256 }}
+          WHEEL_URL: ${{ steps.pypi.outputs.wheel_url }}
+        run: |
+          uv venv --python "$PYTHON_VERSION" poet-venv
+          # homebrew-pypi-poet still imports pkg_resources, removed in setuptools 82+.
+          uv pip install --python poet-venv 'setuptools<82' homebrew-pypi-poet "$WHEEL_URL"
+          RESOURCES=$(poet-venv/bin/poet "$PACKAGE_NAME")
+          export RESOURCES
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          template = Path("caller") / os.environ["TEMPLATE_PATH"]
+          formula = (
+              template.read_text()
+              .replace("{{VERSION}}", os.environ["VERSION"])
+              .replace("{{SDIST_URL}}", os.environ["SDIST_URL"])
+              .replace("{{SDIST_SHA256}}", os.environ["SDIST_SHA256"])
+              .replace("{{RESOURCES}}", os.environ["RESOURCES"].rstrip())
+          )
+          Path(f"{os.environ['FORMULA']}.rb").write_text(formula)
+          PY
+          ruby -c "${FORMULA}.rb"
+
+      - name: Check out tap repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.tap-repo }}
+          token: ${{ secrets.tap-token }}
+          path: tap
+
+      - name: Commit and push
+        working-directory: tap
+        run: |
+          cp "../${FORMULA}.rb" "Formula/${FORMULA}.rb"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "Formula/${FORMULA}.rb"
+          if git diff --cached --quiet; then
+            echo "Formula/${FORMULA}.rb already up to date."
+            exit 0
+          fi
+          git commit -m "chore: update ${FORMULA} formula to ${VERSION}"
+          git push
